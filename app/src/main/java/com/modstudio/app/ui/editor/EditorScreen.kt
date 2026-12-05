@@ -177,7 +177,8 @@ private fun EmptyEditor(onGoApk: () -> Unit) {
 
 @Composable
 private fun ModeSelector(ui: EditorUiState, onSelect: (EditMode) -> Unit) {
-    val modes = EditMode.entries
+    // Hex chỉ hiện khi file không phải văn bản (mở file nhị phân thủ công); file text thì ẩn cho đỡ rối.
+    val modes = EditMode.entries.filter { it != EditMode.HEX || !ui.textAllowed }
     SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
         modes.forEachIndexed { i, m ->
             val enabled = when (m) {

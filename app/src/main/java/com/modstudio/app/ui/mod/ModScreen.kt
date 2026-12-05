@@ -42,6 +42,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +79,7 @@ import com.modstudio.app.data.apk.Workspace
 import com.modstudio.app.data.modpack.ApplyReport
 import com.modstudio.app.data.modpack.ModPreview
 import com.modstudio.app.data.modpack.PatchStatus
+import com.modstudio.app.data.stickwar.StickWarMods
 import com.modstudio.app.ui.common.InfoRow
 import com.modstudio.app.ui.common.ProgressCard
 import com.modstudio.app.ui.common.SectionCard
@@ -118,9 +120,9 @@ fun ModScreen(
         )
         TabRow(selectedTabIndex = tab) {
             Tab(selected = tab == 0, onClick = { tab = 0 }, text = { Text("Mod .zip") })
-            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Patch Lab") })
+            Tab(selected = tab == 1, onClick = { tab = 1 }, text = { Text("Mod Stick War") })
         }
-        if (tab == 0) ModTab(ui, ws, vm, onGoApk) else PatchLabTab(labUi, ws, lab, onOpenSettings)
+        if (tab == 0) ModTab(ui, ws, vm, onGoApk) else StickWarTab(labUi, ws, lab, onOpenSettings)
     }
 }
 
@@ -508,125 +510,114 @@ private fun statusColor(s: PatchStatus): Color = when (s) {
     else -> MaterialTheme.colorScheme.error
 }
 
-// ═════════════════════════ Tab 2: Patch Lab (Gemini + kiểm chứng) ═════════════════════════
+// ═════════════════════════ Tab 2: Mod Stick War (app tự dò, Gemini đề xuất, byte khớp mới ghi) ═════════════════════════
 
 @Composable
-private fun PatchLabTab(s: LabUiState, ws: Workspace?, lab: PatchLabViewModel, onOpenSettings: () -> Unit) {
+private fun StickWarTab(s: LabUiState, ws: Workspace?, lab: PatchLabViewModel, onOpenSettings: () -> Unit) {
+    var custom by rememberSaveable { mutableStateOf("") }
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(
-            "Gemini đề xuất patch, nhưng Mod Studio chỉ ghi khi byte thật trong file KHỚP với phần Gemini nói đang có. " +
-                "Sai một byte là bị chặn – nên Gemini không thể làm hỏng file bằng offset bịa.",
-            style = MaterialTheme.typography.bodySmall,
-        )
         if (ws == null) {
-            Text("Hãy mở APK ở tab \"Mod .zip\" (Bước 1) trước.", color = MaterialTheme.colorScheme.error)
+            Text("Hãy mở APK gốc ở tab \"Mod .zip\" (Bước 1) trước.", color = MaterialTheme.colorScheme.error)
             return@Column
         }
-        if (!lab.hasKey) {
-            Text("Chưa có Gemini API key.", color = MaterialTheme.colorScheme.error)
-            TextButton(onClick = onOpenSettings) { Text("Mở Cài đặt") }
-        }
+        val working = s.scanning || s.busy
 
-        SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth()) {
-            LabMode.entries.forEachIndexed { i, m ->
-                SegmentedButton(
-                    selected = s.mode == m,
-                    onClick = { lab.setMode(m) },
-                    shape = SegmentedButtonDefaults.itemShape(index = i, count = LabMode.entries.size),
-                    label = { Text(m.label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+        SectionCard("Game đang mở") {
+            InfoRow("Game", ws.meta.appName.ifBlank { ws.meta.packageName })
+            InfoRow("Kiểu build", s.backend.label)
+            if (s.isStickWar) {
+                Text("Đã nhận ra Stick War: Legacy.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
+            } else {
+                Text(
+                    "Chưa nhận ra đây là Stick War: Legacy. Danh sách bên dưới viết cho game này, nhưng bạn vẫn có thể thử.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
                 )
             }
-        }
-
-        SectionCard("1. Chọn file") {
-            val f = s.file
-            if (f != null) {
-                Text(s.rel, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                Text(formatSize(f.length()), style = MaterialTheme.typography.bodySmall)
-            }
-            OutlinedTextField(
-                value = s.query,
-                onValueChange = { lab.setQuery(it) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                label = { Text(if (f == null) "Tìm file theo tên (vd: libil2cpp, config)" else "Đổi file khác") },
+            Text(
+                "Bạn chỉ cần chọn tính năng. App tự dò file và vị trí liên quan, Gemini đề xuất, và chỉ ghi khi dữ liệu thật khớp 100% " +
+                    "(sai là bị chặn). Có hiệu lực trong game hay không thì cần cài và chơi thử.",
+                style = MaterialTheme.typography.bodySmall,
             )
-            s.results.forEach { n ->
-                Column(Modifier.fillMaxWidth().clickable { lab.selectFile(n) }.padding(vertical = 6.dp)) {
-                    Text(n.name, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text(
-                        "${ws.rel(n.file)} • ${formatSize(n.size)}",
-                        style = MaterialTheme.typography.bodySmall,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-            }
-        }
-
-        if (s.mode == LabMode.HEX) {
-            SectionCard("2. Vùng hex gửi cho Gemini") {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        s.offset, { lab.setOffset(it) }, Modifier.weight(1f), singleLine = true,
-                        label = { Text("Offset (hex)") },
-                    )
-                    OutlinedTextField(
-                        s.window, { lab.setWindow(it) }, Modifier.width(110.dp), singleLine = true,
-                        label = { Text("Số byte") },
-                    )
-                }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ARCHS.forEach { a ->
-                        FilterChip(selected = s.arch == a, onClick = { lab.setArch(a) }, label = { Text(a) })
-                    }
-                }
+            if (s.backend == com.modstudio.app.data.stickwar.UnityBackend.IL2CPP) {
                 Text(
-                    "Tìm offset bằng hex editor (tab Editor): tìm chuỗi/giá trị, rồi nhập offset gần đó. Gemini chỉ thấy vùng này, tối đa 1024 byte.",
+                    "Game build IL2CPP: nếu số liệu nằm trong mã máy (libil2cpp.so) thay vì file dữ liệu thì có thể báo không tìm thấy.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         }
 
-        OutlinedTextField(
-            value = s.request,
-            onValueChange = { lab.setRequest(it) },
-            modifier = Modifier.fillMaxWidth(),
-            minLines = 3,
-            label = { Text("Bạn muốn mod gì?") },
-            placeholder = {
-                Text(if (s.mode == LabMode.HEX) "Vd: hàm này luôn trả về true" else "Vd: tăng vàng khởi đầu lên 99999")
-            },
-        )
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Button(onClick = { lab.ask() }, enabled = !s.busy) {
+        if (!lab.hasKey) {
+            Text("Chưa có Gemini API key.", color = MaterialTheme.colorScheme.error)
+            TextButton(onClick = onOpenSettings) { Text("Mở Cài đặt") }
+        }
+
+        SectionCard("Chọn tính năng muốn mod") {
+            StickWarMods.features.forEachIndexed { i, f ->
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.weight(1f)) {
+                        Text(f.title, fontWeight = FontWeight.Medium)
+                        Text(f.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    FilledTonalButton(onClick = { lab.runFeature(f) }, enabled = !working && lab.hasKey) { Text("Mod") }
+                }
+                if (i < StickWarMods.features.lastIndex) HorizontalDivider()
+            }
+        }
+
+        SectionCard("Yêu cầu khác") {
+            OutlinedTextField(
+                value = custom,
+                onValueChange = { custom = it },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2,
+                label = { Text("Bạn muốn mod gì?") },
+                placeholder = { Text("Vd: lính Giant đi nhanh hơn") },
+            )
+            Button(onClick = { lab.runCustom(custom) }, enabled = !working && lab.hasKey, modifier = Modifier.fillMaxWidth()) {
                 Icon(Icons.Filled.AutoAwesome, null, Modifier.size(18.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("Hỏi Gemini (${lab.modelName})", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("Dò & hỏi Gemini (${lab.modelName})", maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            if (s.busy) {
+        }
+
+        if (s.scanning) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                Text("Đang dò file liên quan trong APK…", style = MaterialTheme.typography.bodyMedium)
+                TextButton(onClick = { lab.cancel() }) { Text("Huỷ") }
+            }
+        }
+        if (s.busy) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
+                Text("Gemini đang phân tích…", style = MaterialTheme.typography.bodyMedium)
                 TextButton(onClick = { lab.cancel() }) { Text("Huỷ") }
             }
         }
         s.error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
-        if (s.summary.isNotBlank() || s.hexChecks.isNotEmpty() || s.textRows.isNotEmpty()) {
-            SectionCard("Đề xuất của Gemini") {
+        if (s.candidates.isNotEmpty()) {
+            val spotCount = s.candidates.getOrNull(s.candidateIndex)?.spots?.size ?: 0
+            SectionCard(s.feature?.title ?: "Yêu cầu của bạn") {
+                Text("Đang thử: ${s.rel}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                Text(
+                    "File ${s.candidateIndex + 1}/${s.candidates.size} • vị trí ${(s.spotIndex + 1).coerceAtMost(spotCount.coerceAtLeast(1))}/${spotCount.coerceAtLeast(1)}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
                 if (s.summary.isNotBlank()) Text(s.summary)
                 if (s.notes.isNotBlank()) Text(s.notes, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 s.hexChecks.forEach { ch ->
                     Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
                         Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                            Text("0x%X • ${ch.status.label}".format(ch.offset), fontWeight = FontWeight.Bold, color = statusColor(ch.status))
-                            Text("Cũ:  ${ch.patch.expected}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            Text("Mới: ${ch.patch.replacement}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            if (ch.patch.description.isNotBlank()) Text(ch.patch.description, style = MaterialTheme.typography.bodySmall)
+                            Text(ch.status.label, fontWeight = FontWeight.Bold, color = statusColor(ch.status))
+                            Text(ch.patch.description.ifBlank { "Thay đổi dữ liệu trong file" }, style = MaterialTheme.typography.bodySmall)
                             if (ch.detail.isNotBlank()) {
                                 Text(ch.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
@@ -642,8 +633,8 @@ private fun PatchLabTab(s: LabUiState, ws: Workspace?, lab: PatchLabViewModel, o
                                 fontWeight = FontWeight.Bold,
                                 color = if (ok) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                             )
-                            Text("Tìm:  ${row.edit.find.take(200)}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            Text("Thay: ${row.edit.replace.take(200)}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            Text("Tìm:  ${row.edit.find.take(160)}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
+                            Text("Thay: ${row.edit.replace.take(160)}", fontFamily = FontFamily.Monospace, fontSize = 12.sp)
                             if (row.edit.description.isNotBlank()) Text(row.edit.description, style = MaterialTheme.typography.bodySmall)
                         }
                     }
@@ -654,9 +645,19 @@ private fun PatchLabTab(s: LabUiState, ws: Workspace?, lab: PatchLabViewModel, o
                 } else {
                     s.textRows.count { it.state == com.modstudio.app.data.modpack.EditState.OK }
                 }
-                Button(onClick = { lab.apply() }, enabled = n > 0 && !s.busy, modifier = Modifier.fillMaxWidth()) {
+                Button(onClick = { lab.apply() }, enabled = n > 0 && !working, modifier = Modifier.fillMaxWidth()) {
                     Text("Áp dụng $n thay đổi hợp lệ (có backup)")
                 }
+                if (lab.hasNextSpot(s)) {
+                    OutlinedButton(onClick = { lab.tryNextSpot() }, enabled = !working, modifier = Modifier.fillMaxWidth()) {
+                        Text("Thử vị trí / file khác")
+                    }
+                }
+                Text(
+                    "Sau khi áp dụng: quay lại tab \"Mod .zip\" → Đóng gói + Ký → Cài đặt để chơi thử.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
             }
         }
     }

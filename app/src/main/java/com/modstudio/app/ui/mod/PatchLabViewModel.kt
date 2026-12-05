@@ -16,6 +16,10 @@ import com.modstudio.app.data.modpack.PatchEngine
 import com.modstudio.app.data.modpack.PatchStatus
 import com.modstudio.app.data.modpack.TextEdit
 import com.modstudio.app.data.modpack.TextEdits
+import com.modstudio.app.data.stickwar.Candidate
+import com.modstudio.app.data.stickwar.StickWarFeature
+import com.modstudio.app.data.stickwar.StickWarMods
+import com.modstudio.app.data.stickwar.UnityBackend
 import com.modstudio.app.ui.common.friendly
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +58,15 @@ data class LabUiState(
     val hexChecks: List<PatchCheck> = emptyList(),
     val textRows: List<EditRow> = emptyList(),
     val message: String? = null,
+
+    // ── Mod Stick War (tự dò file/vị trí, người dùng không cần nhập hex) ──
+    val isStickWar: Boolean = false,
+    val backend: UnityBackend = UnityBackend.UNKNOWN,
+    val scanning: Boolean = false,
+    val feature: StickWarFeature? = null,
+    val candidates: List<Candidate> = emptyList(),
+    val candidateIndex: Int = 0,
+    val spotIndex: Int = 0,
 )
 
 class PatchLabViewModel(private val c: AppContainer) : ViewModel() {
@@ -69,11 +82,15 @@ class PatchLabViewModel(private val c: AppContainer) : ViewModel() {
     init {
         // Đổi/đóng workspace -> bỏ file và kết quả cũ.
         viewModelScope.launch {
-            c.workspace.current.collect {
+            c.workspace.current.collect { ws ->
+                val sw = if (ws == null) false else withContext(Dispatchers.IO) { StickWarMods.isStickWar(ws) }
+                val be = if (ws == null) UnityBackend.UNKNOWN else withContext(Dispatchers.IO) { StickWarMods.detectBackend(ws) }
                 _ui.update { s ->
                     s.copy(
                         file = null, rel = "", results = emptyList(), query = "", hexChecks = emptyList(),
                         textRows = emptyList(), summary = "", notes = "", error = null,
+                        isStickWar = sw, backend = be, scanning = false, feature = null,
+                        candidates = emptyList(), candidateIndex = 0, spotIndex = 0,
                     )
                 }
             }
@@ -119,6 +136,92 @@ class PatchLabViewModel(private val c: AppContainer) : ViewModel() {
     fun setArch(v: String) { _ui.update { it.copy(arch = v) } }
     fun setRequest(v: String) { _ui.update { it.copy(request = v) } }
 
+    // ═════════════════════════ Mod Stick War: chọn tính năng -> app tự dò -> Gemini đề xuất ═════════════════════════
+
+    fun runFeature(f: StickWarFeature) = startScan(f, f.request, f.keywords)
+
+    fun runCustom(text: String) {
+        if (text.isBlank()) { toast("Hãy mô tả bạn muốn mod điều gì."); return }
+        startScan(null, text.trim(), StickWarMods.genericKeywords)
+    }
+
+    private fun startScan(f: StickWarFeature?, request: String, keywords: List<String>) {
+        val ws = workspace.value
+        val s = _ui.value
+        when {
+            s.busy || s.scanning -> return
+            ws == null -> { toast("Hãy mở APK ở tab Mod .zip (Bước 1) trước."); return }
+            !c.keys.hasKey -> { toast("Chưa nhập Gemini API key (tab Cài đặt)."); return }
+        }
+        val workspaceNow = ws ?: return
+        job = viewModelScope.launch {
+            _ui.update {
+                it.copy(
+                    scanning = true, feature = f, request = request, error = null,
+                    hexChecks = emptyList(), textRows = emptyList(), summary = "", notes = "",
+                    candidates = emptyList(), candidateIndex = 0, spotIndex = 0, file = null, rel = "",
+                )
+            }
+            var found: List<Candidate> = emptyList()
+            try {
+                found = StickWarMods.findCandidates(workspaceNow, keywords)
+                if (found.isEmpty()) {
+                    _ui.update {
+                        it.copy(error = "Không thấy file nào trong APK chứa dữ liệu liên quan đến yêu cầu này. " +
+                            "Có thể game lưu dữ liệu ở dạng nén/mã hoá hoặc trong mã (libil2cpp.so) nên không dò được bằng cách này.")
+                    }
+                } else {
+                    _ui.update { it.copy(candidates = found) }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+                _ui.update { it.copy(error = e.friendly()) }
+            } finally {
+                _ui.update { it.copy(scanning = false) }
+            }
+            if (found.isNotEmpty()) useSpot(0, 0)
+        }
+    }
+
+    /** Chọn file thứ [ci], vị trí thứ [si] trong file đó, rồi hỏi Gemini. */
+    private fun useSpot(ci: Int, si: Int) {
+        val cand = _ui.value.candidates.getOrNull(ci) ?: return
+        val spot = cand.spots.getOrNull(si)
+        val start = if (spot == null) 0L else ((spot - 160).coerceAtLeast(0L) / 16) * 16
+        _ui.update {
+            it.copy(
+                mode = if (cand.text) LabMode.TEXT else LabMode.HEX,
+                file = cand.file, rel = cand.rel, candidateIndex = ci, spotIndex = si,
+                offset = "0x%X".format(start), window = "512", arch = StickWarMods.DATA_ARCH,
+                hexChecks = emptyList(), textRows = emptyList(), summary = "", notes = "", error = null,
+            )
+        }
+        ask()
+    }
+
+    /** Có vị trí/file khác để thử không (khi Gemini trả rỗng hoặc patch bị chặn). */
+    fun hasNextSpot(s: LabUiState): Boolean {
+        val cand = s.candidates.getOrNull(s.candidateIndex) ?: return false
+        return nextSpotOf(s, cand) != null || s.candidateIndex + 1 < s.candidates.size
+    }
+
+    fun tryNextSpot() {
+        val s = _ui.value
+        if (s.busy || s.scanning) return
+        val cand = s.candidates.getOrNull(s.candidateIndex) ?: return
+        val si = nextSpotOf(s, cand)
+        if (si != null) useSpot(s.candidateIndex, si)
+        else if (s.candidateIndex + 1 < s.candidates.size) useSpot(s.candidateIndex + 1, 0)
+    }
+
+    /** File văn bản ngắn đã gửi nguyên cả file nên đổi vị trí vô nghĩa -> chỉ nhảy sang file khác. */
+    private fun nextSpotOf(s: LabUiState, cand: Candidate): Int? {
+        if (cand.text && cand.size <= TEXT_LIMIT) return null
+        val n = s.spotIndex + 1
+        return if (n < cand.spots.size) n else null
+    }
+
     // ═════════════════════════ Hỏi Gemini ═════════════════════════
 
     fun ask() {
@@ -162,7 +265,8 @@ class PatchLabViewModel(private val c: AppContainer) : ViewModel() {
                 b
             }
         }
-        val sug = c.gemini.hexPatches(s.request, s.rel, s.arch, hexDump(off, bytes))
+        val req = if (s.arch == StickWarMods.DATA_ARCH) s.request + "\n\n" + StickWarMods.DATA_HINT else s.request
+        val sug = c.gemini.hexPatches(req, s.rel, s.arch, hexDump(off, bytes))
         val end = off + bytes.size
 
         var dropped = 0
@@ -192,7 +296,13 @@ class PatchLabViewModel(private val c: AppContainer) : ViewModel() {
         if (!c.workspace.isLikelyText(f)) throw IOException("File này không phải văn bản. Hãy dùng chế độ Hex.")
         val text = c.workspace.readText(f)
         val truncated = text.length > TEXT_LIMIT
-        val sug = c.gemini.textEdits(s.request, s.rel, if (truncated) text.take(TEXT_LIMIT) else text, truncated)
+        // File dài: gửi đoạn quanh vị trí từ khoá đang thử thay vì luôn cắt từ đầu file.
+        val view = if (!truncated) text else {
+            val spot = s.candidates.getOrNull(s.candidateIndex)?.spots?.getOrNull(s.spotIndex) ?: 0L
+            val from = (spot.toInt() - TEXT_LIMIT / 2).coerceIn(0, text.length - 1)
+            text.substring(from, minOf(text.length, from + TEXT_LIMIT))
+        }
+        val sug = c.gemini.textEdits(s.request, s.rel, view, truncated)
         val edits = sug.edits.map { TextEdit(it.find, it.replace, it.description) }
         val (_, checks) = TextEdits.applyAll(text, edits)
         _ui.update {
@@ -231,7 +341,7 @@ class PatchLabViewModel(private val c: AppContainer) : ViewModel() {
         val res = c.patches.apply(ws, s.hexChecks)
         _ui.update { it.copy(hexChecks = res) }
         val ok = res.count { it.status == PatchStatus.APPLIED }
-        toast("Đã áp dụng $ok patch (file gốc được backup). Dùng Mod → \"Xuất mod .zip\" để chia sẻ.")
+        toast("Đã áp dụng $ok thay đổi (file gốc được backup). Quay lại tab Mod .zip → Đóng gói + Ký để cài và chơi thử.")
     }
 
     private suspend fun applyText(ws: Workspace, s: LabUiState) {
@@ -249,7 +359,7 @@ class PatchLabViewModel(private val c: AppContainer) : ViewModel() {
         }
         c.workspace.writeText(ws, f, newText)
         _ui.update { it.copy(textRows = checks.map { ch -> EditRow(ch.edit, ch.state) }) }
-        toast("Đã áp dụng ${checks.count { it.state == EditState.OK }} chỉnh sửa (file gốc được backup).")
+        toast("Đã áp dụng ${checks.count { it.state == EditState.OK }} chỉnh sửa (file gốc được backup). Quay lại tab Mod .zip → Đóng gói + Ký để cài và chơi thử.")
     }
 
     // ═════════════════════════ Helper ═════════════════════════

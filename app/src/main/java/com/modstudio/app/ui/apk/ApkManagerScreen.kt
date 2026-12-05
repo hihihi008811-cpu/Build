@@ -470,41 +470,8 @@ private fun PresetTab(preset: GamePreset, vm: ApkManagerViewModel, onOpenFile: (
                 }
             }
         }
-        item {
-            SectionCard("Hex snippet thường dùng") {
-                preset.snippets.forEachIndexed { i, s ->
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Column(Modifier.weight(1f)) {
-                            Text(s.label, fontWeight = FontWeight.Medium)
-                            Text(s.hex, fontFamily = FontFamily.Monospace, fontSize = 12.sp)
-                            if (s.note.isNotBlank()) Text(s.note, style = MaterialTheme.typography.bodySmall)
-                        }
-                        IconButton(onClick = {
-                            ctx.copyText(s.label, s.hex)
-                            vm.toast("Đã sao chép hex.")
-                        }) { Icon(Icons.Filled.ContentCopy, "Sao chép") }
-                        IconButton(onClick = { vm.removeSnippet(i) }) { Icon(Icons.Filled.Delete, "Xoá") }
-                    }
-                    if (i < preset.snippets.lastIndex) HorizontalDivider()
-                }
-                HorizontalDivider()
-                Text("Thêm snippet", style = MaterialTheme.typography.labelLarge)
-                OutlinedTextField(label, { label = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Nhãn") })
-                OutlinedTextField(
-                    hex, { hex = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    label = { Text("Hex (vd: 00 00 A0 E3 ?? FF)") },
-                )
-                OutlinedTextField(note, { note = it }, Modifier.fillMaxWidth(), singleLine = true, label = { Text("Ghi chú (tuỳ chọn)") })
-                Button(onClick = {
-                    if (HexPattern.parseHex(hex) == null) {
-                        vm.toast("Chuỗi hex không hợp lệ.")
-                    } else {
-                        vm.addSnippet(HexSnippet(label.ifBlank { hex.trim() }, hex.trim(), note.trim()))
-                        label = ""; hex = ""; note = ""
-                    }
-                }) { Text("Thêm") }
-            }
-        }
+        // Hex snippet đã được ẩn khỏi giao diện: việc vá hex giao cho tab Mod → Mod Stick War (Gemini tự dò).
+
         item {
             SectionCard("Ghi chú phiên bản") {
                 OutlinedTextField(
