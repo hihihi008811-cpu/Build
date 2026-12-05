@@ -298,7 +298,7 @@ private fun ResultCard(b: BuildResult, saved: Boolean, vm: ApkManagerViewModel) 
         }
         if (!b.isApk) {
             Text(
-                "Gói XAPK/APKS không cài trực tiếp được: hãy chia sẻ file rồi cài bằng SAI hoặc APKMirror Installer.",
+                "Gói XAPK/APKS: dùng tab Mod → Bước 3-4 để cài trực tiếp (cài đủ các split), hoặc chia sẻ file sang SAI / APKMirror Installer.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

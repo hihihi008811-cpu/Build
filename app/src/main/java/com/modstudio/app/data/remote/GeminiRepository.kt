@@ -35,6 +35,32 @@ class GeneratedImage(val bytes: ByteArray, val mime: String) {
 }
 
 @Serializable
+data class GeminiHexPatch(
+    val offset: String = "",
+    val expected: String = "",
+    val replacement: String = "",
+    val description: String = "",
+    val risk: String = "",
+)
+
+@Serializable
+data class HexPatchSuggestion(
+    val summary: String = "",
+    val patches: List<GeminiHexPatch> = emptyList(),
+    val notes: String = "",
+)
+
+@Serializable
+data class GeminiTextEdit(val find: String = "", val replace: String = "", val description: String = "")
+
+@Serializable
+data class TextEditSuggestion(
+    val summary: String = "",
+    val edits: List<GeminiTextEdit> = emptyList(),
+    val notes: String = "",
+)
+
+@Serializable
 data class YoutubePack(
     val titles: List<String> = emptyList(),
     val description: String = "",
@@ -75,8 +101,16 @@ class GeminiRepository(private val client: OkHttpClient, private val keys: ApiKe
     ): GeneratedImage {
         val m = model.trim()
         if (m.startsWith("imagen", ignoreCase = true)) {
-            if (source != null) throw GeminiException(0, "Imagen không hỗ trợ chỉnh sửa ảnh. Hãy chọn model gemini-…-image trong Cài đặt.")
-            return imagen(m, prompt, aspect)
+            // Google đã ngừng dòng Imagen (2026) -> chỉ còn gemini-*-image. Giữ nhánh cũ để ai còn quyền truy cập vẫn dùng được.
+            if (source != null) throw GeminiException(0, "Imagen không hỗ trợ chỉnh sửa ảnh và đã bị Google ngừng. Hãy chọn model gemini-…-image trong Cài đặt.")
+            return try {
+                imagen(m, prompt, aspect)
+            } catch (e: GeminiException) {
+                if (e.code == 404 || e.code == 403) {
+                    throw GeminiException(e.code, "Model Imagen không còn khả dụng. Vào Cài đặt đổi model ảnh sang gemini-2.5-flash-image (hoặc bản mới hơn) rồi bấm Kiểm tra.")
+                }
+                throw e
+            }
         }
         return try {
             geminiImage(m, prompt, aspect, source, sourceMime, listOf("IMAGE"))
@@ -169,6 +203,67 @@ class GeminiRepository(private val client: OkHttpClient, private val keys: ApiKe
         } catch (e: Exception) {
             throw GeminiException(0, "Không đọc được JSON Gemini trả về, hãy thử lại. (${e.message?.take(120)})")
         }
+    }
+
+    // ───────────────────────── Code có cấu trúc: patch hex / sửa văn bản (để app kiểm chứng) ─────────────────────────
+
+    private fun strS() = buildJsonObject { put("type", "STRING") }
+
+    private fun arrS(items: JsonObject) = buildJsonObject {
+        put("type", "ARRAY")
+        put("items", items)
+    }
+
+    private fun objS(vararg props: Pair<String, JsonObject>, required: List<String>) = buildJsonObject {
+        put("type", "OBJECT")
+        put("properties", buildJsonObject { props.forEach { (k, v) -> put(k, v) } })
+        put("required", buildJsonArray { required.forEach { add(it) } })
+    }
+
+    private suspend fun <T> structured(
+        system: String,
+        user: String,
+        schema: JsonObject,
+        serializer: kotlinx.serialization.KSerializer<T>,
+    ): T {
+        val config = buildJsonObject {
+            put("temperature", 0.15)           // code: ưu tiên chính xác, không sáng tạo
+            put("maxOutputTokens", 8192)
+            put("responseMimeType", "application/json")
+            put("responseSchema", schema)
+        }
+        val body = textBody(system, listOf(ChatTurn("user", user)), config)
+        val r = post("$BASE/models/${keys.textModel.trim()}:generateContent", body)
+        val text = r.collectText().ifBlank { throw GeminiException(0, r.emptyReason()) }
+        return try {
+            json.decodeFromString(serializer, text.removeCodeFence())
+        } catch (e: Exception) {
+            throw GeminiException(0, "Gemini trả JSON không đọc được (có thể bị cắt do quá dài). Thử rút gọn vùng dữ liệu. (${e.message?.take(100)})")
+        }
+    }
+
+    /** Gemini đề xuất patch hex từ một cửa sổ hex dump; app sẽ đối chiếu `expected` với file thật trước khi ghi. */
+    suspend fun hexPatches(request: String, fileName: String, arch: String, dump: String): HexPatchSuggestion {
+        val patch = objS(
+            "offset" to strS(), "expected" to strS(), "replacement" to strS(),
+            "description" to strS(), "risk" to strS(),
+            required = listOf("offset", "expected", "replacement", "description"),
+        )
+        val schema = objS(
+            "summary" to strS(), "patches" to arrS(patch), "notes" to strS(),
+            required = listOf("summary", "patches"),
+        )
+        val user = "File: $fileName\nKiến trúc: $arch\nYÊU CẦU: ${request.trim()}\n\nHEX DUMP (offset tuyệt đối | 16 byte/dòng):\n$dump"
+        return structured(StickWar.HEX_PATCH_SYSTEM, user, schema, HexPatchSuggestion.serializer())
+    }
+
+    /** Gemini đề xuất các cặp tìm→thay cho file văn bản; app đảm bảo mỗi `find` khớp đúng 1 chỗ. */
+    suspend fun textEdits(request: String, fileName: String, content: String, truncated: Boolean): TextEditSuggestion {
+        val edit = objS("find" to strS(), "replace" to strS(), "description" to strS(), required = listOf("find", "replace"))
+        val schema = objS("summary" to strS(), "edits" to arrS(edit), "notes" to strS(), required = listOf("summary", "edits"))
+        val note = if (truncated) "\n(LƯU Ý: nội dung bên dưới đã bị cắt bớt vì quá dài; chỉ sửa những đoạn bạn nhìn thấy.)" else ""
+        val user = "File: $fileName$note\nYÊU CẦU: ${request.trim()}\n\nNỘI DUNG:\n$content"
+        return structured(StickWar.TEXT_EDIT_SYSTEM, user, schema, TextEditSuggestion.serializer())
     }
 
     // ───────────────────────── Test kết nối (không tốn quota sinh nội dung) ─────────────────────────

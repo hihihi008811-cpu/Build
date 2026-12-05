@@ -10,9 +10,11 @@ import com.modstudio.app.data.apk.FileNode
 import com.modstudio.app.data.apk.IMAGE_EXTS
 import com.modstudio.app.data.apk.Workspace
 import com.modstudio.app.data.export.OutputExporter
+import com.modstudio.app.data.image.SpriteProcessor
 import com.modstudio.app.data.remote.AspectRatio
 import com.modstudio.app.data.remote.GeneratedImage
 import com.modstudio.app.data.remote.ImageTemplate
+import com.modstudio.app.data.remote.StickWar
 import com.modstudio.app.data.remote.YoutubePack
 import com.modstudio.app.ui.common.attempt
 import com.modstudio.app.ui.common.friendly
@@ -42,6 +44,9 @@ data class ImageUiState(
     val result: GeneratedImage? = null,
     val bitmap: Bitmap? = null,
     val error: String? = null,
+    /** Preset Stick War đang chọn (id trong [StickWar.units] / [StickWar.styles]). */
+    val troopId: String? = null,
+    val styleId: String? = null,
 )
 
 data class YtUiState(
@@ -105,6 +110,62 @@ class StudioViewModel(private val c: AppContainer) : ViewModel() {
     }
 
     fun clearSource() { _img.update { it.copy(source = null) } }
+
+    // ─── Preset Stick War ───
+
+    fun setTroop(id: String?) { _img.update { it.copy(troopId = if (it.troopId == id) null else id) } }
+    fun setStyle(id: String?) { _img.update { it.copy(styleId = if (it.styleId == id) null else id) } }
+
+    /** Soạn prompt sprite: "Tạo mới" -> vẽ nhân vật mới; "Chỉnh sửa" -> đổi phong cách, giữ nguyên hình dáng. */
+    fun composeSkinPrompt() {
+        _img.update { s ->
+            val troop = StickWar.units.firstOrNull { it.id == s.troopId }
+            val style = StickWar.styles.firstOrNull { it.id == s.styleId }
+            if (s.mode == ImgMode.EDIT) {
+                s.copy(prompt = StickWar.skinEdit(style, ""))
+            } else {
+                s.copy(prompt = StickWar.skinCreate(troop, style, ""), aspect = AspectRatio.SQUARE)
+            }
+        }
+    }
+
+    fun composeThumbnailPrompt(shorts: Boolean) {
+        _img.update { s ->
+            val troop = StickWar.units.firstOrNull { it.id == s.troopId }
+            s.copy(
+                prompt = StickWar.thumbnail(troop, "", shorts),
+                aspect = if (shorts) AspectRatio.TALL else AspectRatio.WIDE,
+                mode = ImgMode.CREATE,
+            )
+        }
+    }
+
+    /** Xoá nền magenta Gemini vẽ ra -> PNG trong suốt (dùng cho sprite). */
+    fun removeBackground() {
+        val g = _img.value.result ?: return
+        if (_img.value.busy) return
+        viewModelScope.launch {
+            _img.update { it.copy(busy = true) }
+            try {
+                val r = attempt {
+                    withContext(Dispatchers.Default) {
+                        val src = g.toBitmap() ?: throw IOException("Không giải mã được ảnh.")
+                        val keyed = SpriteProcessor.chromaKey(src)
+                        val out = ByteArrayOutputStream()
+                        keyed.compress(Bitmap.CompressFormat.PNG, 100, out)
+                        GeneratedImage(out.toByteArray(), "image/png") to keyed
+                    }
+                }
+                r.onSuccess { (img, bmp) ->
+                    c.lastGenerated.value = img
+                    _img.update { it.copy(result = img, bitmap = bmp) }
+                    toast("Đã xoá nền. Nếu còn viền hồng, hãy tạo lại với prompt nhấn mạnh nền magenta phẳng.")
+                }.onFailure { e -> toast("Xoá nền lỗi: ${e.friendly()}") }
+            } finally {
+                _img.update { it.copy(busy = false) }
+            }
+        }
+    }
 
     fun loadSourceFromUri(uri: Uri) {
         viewModelScope.launch {
@@ -230,16 +291,24 @@ class StudioViewModel(private val c: AppContainer) : ViewModel() {
         return c.workspace.search(ws.src, query, IMAGE_EXTS)
     }
 
-    fun replaceAsset(target: File, keepSize: Boolean) {
+    fun replaceAsset(target: File, keepSize: Boolean, lockAlpha: Boolean) {
         val ws = workspace.value
         val g = _img.value.result
         if (ws == null || g == null) {
-            toast("Cần mở một APK (tab APK) và có ảnh kết quả.")
+            toast("Cần mở một APK (tab Mod/APK) và có ảnh kết quả.")
             return
         }
         viewModelScope.launch {
-            attempt { c.workspace.replaceImage(ws, target, g.bytes, keepSize) }
-                .onSuccess { toast("Đã thay ${ws.rel(target)} (có backup). Nhớ đóng gói lại ở tab APK.") }
+            val warn = withContext(Dispatchers.IO) {
+                val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(target.path, o)
+                val b = _img.value.bitmap
+                if (b != null && o.outWidth > 0 && SpriteProcessor.aspectDiffers(o.outWidth, o.outHeight, b.width, b.height)) {
+                    " Lưu ý: tỉ lệ ảnh khác asset gốc nên hình có thể bị méo – hãy tạo ảnh đúng tỉ lệ."
+                } else ""
+            }
+            attempt { c.workspace.replaceImage(ws, target, g.bytes, keepSize, lockAlpha) }
+                .onSuccess { toast("Đã thay ${ws.rel(target)} (có backup). Nhớ đóng gói lại.$warn") }
                 .onFailure { e -> toast("Thay asset lỗi: ${e.friendly()}") }
         }
     }

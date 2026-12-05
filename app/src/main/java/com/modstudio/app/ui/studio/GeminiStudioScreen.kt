@@ -73,6 +73,7 @@ import coil.compose.AsyncImage
 import com.modstudio.app.data.apk.FileNode
 import com.modstudio.app.data.remote.AspectRatio
 import com.modstudio.app.data.remote.Prompts
+import com.modstudio.app.data.remote.StickWar
 import com.modstudio.app.data.remote.YoutubePack
 import com.modstudio.app.ui.common.SectionCard
 import com.modstudio.app.ui.common.copyText
@@ -142,6 +143,31 @@ private fun ImageTab(vm: StudioViewModel) {
             AspectRatio.entries.forEach { a ->
                 FilterChip(selected = s.aspect == a, onClick = { vm.setAspect(a) }, label = { Text(a.label) })
             }
+        }
+
+        SectionCard("Preset Stick War") {
+            Text("Đơn vị", style = MaterialTheme.typography.labelLarge)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StickWar.units.forEach { u ->
+                    FilterChip(selected = s.troopId == u.id, onClick = { vm.setTroop(u.id) }, label = { Text(u.label) })
+                }
+            }
+            Text("Phong cách", style = MaterialTheme.typography.labelLarge)
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StickWar.styles.forEach { st ->
+                    FilterChip(selected = s.styleId == st.id, onClick = { vm.setStyle(st.id) }, label = { Text(st.label) })
+                }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilledTonalButton(onClick = { vm.composeSkinPrompt() }) { Text("Soạn prompt skin") }
+                OutlinedButton(onClick = { vm.composeThumbnailPrompt(false) }) { Text("Thumbnail 16:9") }
+                OutlinedButton(onClick = { vm.composeThumbnailPrompt(true) }) { Text("Shorts 9:16") }
+            }
+            Text(
+                "Skin: ở chế độ \"Chỉnh sửa ảnh\" chọn sprite gốc từ asset APK để Gemini đổi màu/giáp nhưng giữ nguyên dáng; sau đó thay lại vào asset với \"Khoá viền gốc\".",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
 
         if (s.mode == ImgMode.EDIT) {
@@ -241,6 +267,9 @@ private fun ImageTab(vm: StudioViewModel) {
                         Text("Chia sẻ")
                     }
                 }
+                OutlinedButton(onClick = { vm.removeBackground() }, enabled = !s.busy, modifier = Modifier.fillMaxWidth()) {
+                    Text("Xoá nền magenta → trong suốt (cho sprite)")
+                }
                 FilledTonalButton(
                     onClick = { pickSource = false; showAssets = true },
                     enabled = ws != null,
@@ -256,9 +285,9 @@ private fun ImageTab(vm: StudioViewModel) {
             vm = vm,
             replaceMode = !pickSource,
             onDismiss = { showAssets = false },
-            onPick = { file, keepSize ->
+            onPick = { file, keepSize, lockAlpha ->
                 showAssets = false
-                if (pickSource) vm.loadSourceFromAsset(file) else vm.replaceAsset(file, keepSize)
+                if (pickSource) vm.loadSourceFromAsset(file) else vm.replaceAsset(file, keepSize, lockAlpha)
             },
         )
     }
@@ -270,10 +299,11 @@ private fun AssetPickerDialog(
     vm: StudioViewModel,
     replaceMode: Boolean,
     onDismiss: () -> Unit,
-    onPick: (java.io.File, Boolean) -> Unit,
+    onPick: (java.io.File, Boolean, Boolean) -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
     var keepSize by remember { mutableStateOf(true) }
+    var lockAlpha by remember { mutableStateOf(true) }
     var results by remember { mutableStateOf<List<FileNode>>(emptyList()) }
     var loading by remember { mutableStateOf(true) }
 
@@ -301,12 +331,17 @@ private fun AssetPickerDialog(
                         Spacer(Modifier.width(8.dp))
                         Text("Giữ đúng kích thước gốc", style = MaterialTheme.typography.bodyMedium)
                     }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Switch(checked = lockAlpha, onCheckedChange = { lockAlpha = it })
+                        Spacer(Modifier.width(8.dp))
+                        Text("Khoá viền gốc (giữ độ trong suốt của sprite)", style = MaterialTheme.typography.bodyMedium)
+                    }
                 }
                 if (loading) Text("Đang tìm…", style = MaterialTheme.typography.bodySmall)
                 LazyColumn(Modifier.heightIn(max = 340.dp)) {
                     items(results, key = { it.file.path }) { n ->
                         ListItem(
-                            modifier = Modifier.clickable { onPick(n.file, keepSize) },
+                            modifier = Modifier.clickable { onPick(n.file, keepSize, lockAlpha) },
                             leadingContent = {
                                 AsyncImage(
                                     model = n.file,

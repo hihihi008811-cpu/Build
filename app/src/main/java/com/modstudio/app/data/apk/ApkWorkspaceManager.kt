@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.StatFs
 import android.provider.OpenableColumns
+import com.modstudio.app.data.image.SpriteProcessor
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -327,11 +328,23 @@ class ApkWorkspaceManager(private val context: Context, private val signer: ApkS
     /**
      * Thay ảnh asset. `keepSize` = resize đúng kích thước gốc của asset; định dạng đầu ra theo đuôi file gốc.
      */
-    suspend fun replaceImage(ws: Workspace, target: File, newImage: ByteArray, keepSize: Boolean) = withContext(Dispatchers.IO) {
+    suspend fun replaceImage(
+        ws: Workspace, target: File, newImage: ByteArray, keepSize: Boolean, lockAlpha: Boolean = false,
+    ) = withContext(Dispatchers.IO) {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(target.path, bounds)
         var bmp = BitmapFactory.decodeByteArray(newImage, 0, newImage.size) ?: throw IOException("Không đọc được ảnh mới")
-        if (keepSize && bounds.outWidth > 0 && (bmp.width != bounds.outWidth || bmp.height != bounds.outHeight)) {
+        var locked = false
+        if (lockAlpha && bounds.outWidth > 0) {
+            // Giữ nguyên viền/độ trong suốt của sprite gốc -> nhân vật mới khớp khung hình cũ.
+            val original = BitmapFactory.decodeFile(target.path)
+            if (original != null && original.hasAlpha()) {
+                bmp = SpriteProcessor.lockAlpha(bmp, original)
+                original.recycle()
+                locked = true
+            }
+        }
+        if (!locked && keepSize && bounds.outWidth > 0 && (bmp.width != bounds.outWidth || bmp.height != bounds.outHeight)) {
             bmp = Bitmap.createScaledBitmap(bmp, bounds.outWidth, bounds.outHeight, true)
         }
         val (format, quality) = when (target.extension.lowercase()) {
@@ -386,7 +399,8 @@ class ApkWorkspaceManager(private val context: Context, private val signer: ApkS
                 for ((f, name) in files) {
                     ensureActive()
                     val e = ZipEntry(name).apply { time = FIXED_TIME }
-                    val stored = name == "resources.arsc" || ws.meta.entryMethods[name] == ZipEntry.STORED
+                    val newNativeLib = name !in ws.meta.entryMethods && name.startsWith("lib/") && name.endsWith(".so")
+                    val stored = name == "resources.arsc" || ws.meta.entryMethods[name] == ZipEntry.STORED || newNativeLib
                     if (stored) {
                         e.method = ZipEntry.STORED
                         e.size = f.length()

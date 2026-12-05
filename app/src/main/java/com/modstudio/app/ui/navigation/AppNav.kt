@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Code
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material.icons.filled.Inventory2
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Icon
@@ -17,6 +18,8 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
@@ -35,12 +38,16 @@ import com.modstudio.app.ui.apk.ApkManagerViewModel
 import com.modstudio.app.ui.editor.AssistantViewModel
 import com.modstudio.app.ui.editor.EditorScreen
 import com.modstudio.app.ui.editor.EditorViewModel
+import com.modstudio.app.ui.mod.ModScreen
+import com.modstudio.app.ui.mod.ModViewModel
+import com.modstudio.app.ui.mod.PatchLabViewModel
 import com.modstudio.app.ui.settings.SettingsScreen
 import com.modstudio.app.ui.settings.SettingsViewModel
 import com.modstudio.app.ui.studio.GeminiStudioScreen
 import com.modstudio.app.ui.studio.StudioViewModel
 
 enum class Screen(val route: String, val label: String, val icon: ImageVector) {
+    Mod("mod", "Mod", Icons.Filled.Extension),
     Apk("apk", "APK", Icons.Filled.Inventory2),
     Editor("editor", "Editor", Icons.Filled.Code),
     Studio("studio", "Studio", Icons.Filled.AutoAwesome),
@@ -65,11 +72,23 @@ fun ModStudioRoot(container: AppContainer) {
     val assistantVm: AssistantViewModel = viewModel(factory = factory)
     val studioVm: StudioViewModel = viewModel(factory = factory)
     val settingsVm: SettingsViewModel = viewModel(factory = factory)
+    val modVm: ModViewModel = viewModel(factory = factory)
+    val labVm: PatchLabViewModel = viewModel(factory = factory)
 
     val nav = rememberNavController()
     val snackbar = remember { SnackbarHostState() }
     val backStack by nav.currentBackStackEntryAsState()
     val route = backStack?.destination?.route
+
+    // File .zip/.apk/.xapk được mở từ app khác -> nhảy sang tab Mod và xử lý.
+    val incoming by container.incoming.collectAsState()
+    LaunchedEffect(incoming) {
+        incoming?.let { uri ->
+            container.incoming.value = null
+            nav.goTab(Screen.Mod)
+            modVm.handleIncoming(uri)
+        }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbar) },
@@ -90,9 +109,18 @@ fun ModStudioRoot(container: AppContainer) {
     ) { padding ->
         NavHost(
             navController = nav,
-            startDestination = Screen.Apk.route,
+            startDestination = Screen.Mod.route,
             modifier = Modifier.padding(padding).consumeWindowInsets(padding).imePadding(),
         ) {
+            composable(Screen.Mod.route) {
+                ModScreen(
+                    vm = modVm,
+                    lab = labVm,
+                    snackbar = snackbar,
+                    onGoApk = { nav.goTab(Screen.Apk) },
+                    onOpenSettings = { nav.goTab(Screen.Settings) },
+                )
+            }
             composable(Screen.Apk.route) {
                 ApkManagerScreen(
                     vm = apkVm,
