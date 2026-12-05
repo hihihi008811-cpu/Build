@@ -354,8 +354,9 @@ class ApkWorkspaceManager(private val context: Context, private val signer: ApkS
             if (!f.isFile || f.length() > (5L shl 20)) continue
             val ext = f.extension.lowercase()
             if ((ext != "json" && ext != "xml") || !isModified(ws, f) || !isLikelyText(f)) continue
-            SyntaxValidator.validate(f.name, f.readText())?.let {
-                errs += "${ws.rel(f)}: $it"
+            val err = SyntaxValidator.validate(f.name, f.readText())
+            if (err != null) {
+                errs += "${ws.rel(f)}: $err"
                 if (errs.size >= limit) break
             }
         }
@@ -366,7 +367,7 @@ class ApkWorkspaceManager(private val context: Context, private val signer: ApkS
 
     /**
      * Đóng gói src/ -> APK chưa ký:
-     *  - bỏ chữ ký cũ (META-INF/*.SF|RSA|DSA|EC, MANIFEST.MF) – apksig sẽ tạo lại;
+     *  - bỏ chữ ký cũ (các file .SF/.RSA/.DSA/.EC trong META-INF, và MANIFEST.MF) – apksig sẽ tạo lại;
      *  - giữ nguyên kiểu nén gốc từng entry; `resources.arsc` luôn STORED (bắt buộc với targetSdk >= 30);
      *  - entry STORED được căn lề (zipalign): 4 byte, riêng `.so` là 16 KB (hợp với thiết bị page 16 KB lẫn 4 KB).
      */

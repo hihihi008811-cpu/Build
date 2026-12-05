@@ -135,7 +135,7 @@ class GeminiRepository(private val client: OkHttpClient, private val keys: ApiKe
         val pred = (r["predictions"] as? JsonArray)?.firstOrNull() as? JsonObject
         val data = pred?.get("bytesBase64Encoded").str()
             ?: throw GeminiException(0, "Imagen không trả về ảnh (có thể bị bộ lọc an toàn chặn).")
-        return GeneratedImage(Base64.decode(data, Base64.DEFAULT), pred["mimeType"].str() ?: "image/png")
+        return GeneratedImage(Base64.decode(data, Base64.DEFAULT), pred?.get("mimeType").str() ?: "image/png")
     }
 
     // ───────────────────────── Nội dung YouTube (JSON có schema) ─────────────────────────
